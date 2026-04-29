@@ -3,9 +3,9 @@
 **FreightPay Autopilot** is a **decision and audit system** for freight accounts payable. It sits **after** document understanding: it does not perform OCR, PDF parsing, or field extraction. Those responsibilities belong to an upstream system (e.g. Loop’s **DUX** model). This project **ingests structured JSON** that DUX (or any compatible pipeline) would produce, then:
 
 - runs a **deterministic rule engine** (primary system of record),
-- optionally calls an **LLM** only for explanation and structured narrative (secondary),
+- calls **Groq** on every evaluation for explanation and structured narrative (secondary to the rule engine; same `decision` as the engine),
 - **persists** invoices, decisions, and a full **step-by-step audit trail** in SQLite,
-- exposes a **FastAPI** service and a **Streamlit** operator UI.
+- exposes a **FastAPI** service and a **vanilla HTML/CSS/JS** operator UI (served from the same origin).
 
 **Positioning:** *DUX = perception (what the document says). FreightPay Autopilot = control (what we do with money: approve, review, dispute, and prove why).*
 
@@ -29,22 +29,21 @@ flowchart LR
   DUX[DUX or similar - structured JSON]
   API[FastAPI]
   ENG[services - rule engine + decision engine]
-  AI[services/ai_reasoner - optional Groq LLM]
+  AI[services/ai_reasoner - Groq LLM]
   DB[(SQLite db/models)]
-  UI[Streamlit app.py + pages]
+  UI[static/ + browser]
   DUX --> API
   API --> ENG
   ENG --> DB
   ENG --> AI
   DB --> API
-  UI --> ENG
-  UI --> DB
+  UI --> API
 ```
 
 1. **Ingest** — store a DUX-shaped bundle in SQLite (`invoices.raw_json`, status `INGESTED`).
-2. **Evaluate** — load the bundle, run five deterministic rules, optionally enrich with AI JSON, write `payment_decisions` and `audit_log`.
+2. **Evaluate** — load the bundle, run five deterministic rules, then call Groq for AI JSON (requires `GROQ_API_KEY`), write `payment_decisions` and `audit_log`.
 3. **Human actions** — `approve` / `dispute` / `review` update lifecycle and append human-audit rows.
-4. **Streamlit** — browse the queue, inspect a single invoice, and walk the audit trail.
+4. **Web UI** — open `http://127.0.0.1:8000/` after starting Uvicorn: dashboard, invoice review, and audit explorer call the API in the browser.
 
 ---
 
@@ -54,16 +53,12 @@ flowchart LR
 
 | File / folder | Purpose |
 |---------------|---------|
-| `app.py` | **Streamlit entry point.** Home page: title, positioning text, and navigation to multipage apps (sidebar). |
-| `pages/` | **Streamlit multipage UI** (numbered order in sidebar). |
-| `pages/1_Dashboard.py` | Invoice list, status filter (approved / review / dispute), simple risk view. |
-| `pages/2_Invoice_Review.py` | Paste or load DUX JSON, **ingest** / **evaluate**, structured **invoice vs contract** comparison, rule + AI output, **Approve / Dispute / Request review** buttons. |
-| `pages/3_Audit_Explorer.py` | Per-`invoice_id` **step-by-step audit trail** (`audit_log` rows: rules, AI, system, human). |
+| `static/` | **Operator UI:** `index.html`, `css/style.css`, `js/app.js` — same-origin `fetch` to the FastAPI routes. |
 | `services/` | **Canonical business logic** used by the API and Streamlit: rules, decision engine, AI reasoner, entity linking. |
 | `db/models.py` | **SQLite system of record:** connection, schema, migrations, ingest, evaluation persistence, queries, duplicate detection helpers, human lifecycle updates. |
 | `db/__init__.py` | Package marker (minimal). |
 | `smoke_eval.py` | **Quick script** to run one evaluation against an isolated DB file; useful for CI or sanity checks. |
-| `requirements.txt` | Python dependencies (FastAPI, Uvicorn, Pydantic, Streamlit, httpx, OpenAI SDK used against Groq’s compatible API). |
+| `requirements.txt` | Python dependencies (FastAPI, Uvicorn, Pydantic, OpenAI SDK used against Groq’s compatible API). |
 | `LICENSE` | License (MIT per your repo). |
 | `.env.example` | Template for all environment variables (copy to `.env` and fill in secrets). |
 | `.gitignore` | Ignores venv, `__pycache__`, `data/`, `*.db`, etc. |
@@ -73,7 +68,7 @@ flowchart LR
 
 | File / folder | Purpose |
 |---------------|---------|
-| `app/main.py` | **FastAPI application:** `POST /ingest`, `POST /evaluate/{invoice_id}`, `GET /decision/{invoice_id}`, `GET /audit/{invoice_id}`, human action routes, and `POST /v1/evaluate` (one-shot without prior ingest). |
+| `app/main.py` | **FastAPI application:** `GET /` (web UI), `GET /api/invoices`, `POST /ingest`, `POST /evaluate/{invoice_id}`, `GET /decision/{invoice_id}`, `GET /audit/{invoice_id}`, human action routes, and `POST /v1/evaluate` (one-shot without prior ingest). |
 | `app/__init__.py` | Package marker. |
 | `app/core/decisions.py` | Enum `PaymentDecision`: `AUTO_APPROVE`, `REVIEW_REQUIRED`, `DISPUTE`. |
 | `app/core/__init__.py` | Package marker. |
@@ -81,7 +76,7 @@ flowchart LR
 | `app/schemas/ai.py` | **Pydantic model** `AiReasoningOutput` — strict JSON shape for the AI layer (decision, severity, confidence, explanation, risk factors, recommended action). |
 | `app/schemas/__init__.py` | Re-exports public schema types. |
 | `app/services/pipeline.py` | **Thin wrapper** re-exporting `run_evaluation` and `run_evaluation_by_invoice_id` from `services.decision_engine` for older import paths. |
-| `app/services/llm.py` | **Shim** re-exporting `build_deterministic_ai` and `run_ai_enrichment` from `services.ai_reasoner`. |
+| `app/services/llm.py` | **Shim** re-exporting `run_ai_enrichment` from `services.ai_reasoner`. |
 | `app/services/linking.py` | **Entity linking** `EntityLink` (same concept as `services/linking.py`): aligns invoice, shipment, and contract keys. |
 | `app/services/rules.py` | **Legacy / older rule set** (many internal rule ids). The **active** engine is `services/rules.py` (five product rules). This file is kept for reference; the running app uses `services/`. |
 | `app/services/__init__.py` | Package marker. |
@@ -93,9 +88,9 @@ flowchart LR
 | File | Purpose |
 |------|---------|
 | `services/__init__.py` | Package marker. |
-| `services/decision_engine.py` | **Orchestration:** `run_evaluation` (optional existing invoice id), `run_evaluation_by_invoice_id` (load from DB), wires rules → optional AI → `db.models.persist_run`, returns result dict including `elapsed_ms`. |
+| `services/decision_engine.py` | **Orchestration:** `run_evaluation` (optional existing invoice id), `run_evaluation_by_invoice_id` (load from DB), wires rules → Groq `run_ai_enrichment` → `db.models.persist_run`, returns result dict including `elapsed_ms`. |
 | `services/rules.py` | **Five** deterministic rules with stable ids: `ARITHMETIC_VALIDATION`, `CONTRACT_RATE_VALIDATION`, `SHIPMENT_VALIDATION`, `DUPLICATE_DETECTION`, `ACCESSORIAL_VALIDATION`. Produces a single engine decision. |
-| `services/ai_reasoner.py` | Deterministic JSON template + optional **Groq** chat completion (`json_object`); **never** overrides the engine’s decision. |
+| `services/ai_reasoner.py` | **Groq** chat completion only (`json_object`); **never** overrides the engine’s decision (response is forced to match the rule engine). |
 | `services/linking.py` | `EntityLink` (invoice ↔ shipment ↔ contract) for the canonical engine. |
 
 ### `db/models.py`
@@ -117,21 +112,21 @@ Central place for:
 Rules are implemented in `services/rules.py` and appear in API/UI as `rule_engine.audit_steps`.
 
 1. **ARITHMETIC_VALIDATION** — Sum of line items and accessorial charges must equal `invoice.total_amount`.
-2. **CONTRACT_RATE_VALIDATION** — Base (line-haul) vs `contracted_rate` within `tolerance_thresholds`; optional tension vs `agreed_rate` (may set `rules_conflict` for AI context).
+2. **CONTRACT_RATE_VALIDATION** — Base (line-haul) vs `contracted_rate` within `tolerance_thresholds` (between cap and 2× cap is **warn**); if there is no usable cap, a gap within the same small-dollar threshold as accessorials routes to **warn** instead of **block**. Agreed-rate tension uses the same threshold for tiny gaps vs **block** when larger.
 3. **SHIPMENT_VALIDATION** — Shipment object present; IDs consistent; `delivery_status` must indicate **completed** delivery.
 4. **DUPLICATE_DETECTION** — Uses `db.models.duplicate_flags` (invoice number + carrier, and/or shipment + similar total for same carrier, excluding the current row on re-evaluation).
-5. **ACCESSORIAL_VALIDATION** — Accessorial codes and amounts must match `accessorial_rules` on the contract when accessorials are present.
+5. **ACCESSORIAL_VALIDATION** — Accessorial codes and amounts must match `accessorial_rules` on the contract when accessorials are present. An amount over `max_amount` by at most `tolerance_thresholds.rate_abs` (or `FREIGHTPAY_REVIEW_MAX_DISCREPANCY_USD`, default 50) is severity **warn** → **REVIEW_REQUIRED** instead of **DISPUTE**.
 
 **Aggregation:** any **block**-severity failure → `DISPUTE`; else any **warn** → `REVIEW_REQUIRED`; else `AUTO_APPROVE`.
 
-The LLM is only invoked in situations like dispute path, missing context, or conflicting signals (see `services/decision_engine._invoke_ai`).
+The LLM is invoked on **every** evaluation after the rule engine runs (set `GROQ_API_KEY` or evaluation fails before persist).
 
 ---
 
 ## Requirements
 
 - Python **3.10+** (3.11 recommended on Windows as used in development).
-- Optional: **Groq API key** for non-template AI phrasing (deterministic path works without it).
+- **Groq API key** (`GROQ_API_KEY`) — required to complete evaluation (AI reasoning is LLM-only).
 
 ---
 
@@ -168,20 +163,11 @@ All commands below assume the **project root** is the current working directory 
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
+- **Web UI:** [http://127.0.0.1:8000/](http://127.0.0.1:8000/) (same server as the API)
 - Interactive docs: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
 - Health: `GET /health`
 
-### 2) Streamlit UI (operator dashboard)
-
-```bash
-streamlit run app.py
-```
-
-Open the app in the browser. Use the sidebar to switch between **Dashboard**, **Invoice review**, and **Audit explorer**.
-
-> Streamlit **imports the Python services directly** (no requirement to run the API for the default UI flows on one machine). You can still point integrations at the HTTP API for separate processes.
-
-### 3) One-command smoke test (no server)
+### 2) One-command smoke test (no server)
 
 ```bash
 python smoke_eval.py
@@ -193,12 +179,12 @@ Uses a dedicated DB file `data/smoke_eval.db` (set via `FREIGHTPAY_SQLITE_PATH` 
 
 ## Environment variables
 
-Copy `.env.example` to `.env` and set values locally (Uvicorn/Streamlit do not load `.env` automatically unless you use a loader or shell export).
+Copy `.env.example` to `.env` at the **repository root**. Starting the API (`app.main`) or `smoke_eval.py` loads that file via `python-dotenv` before services read `os.environ` (shell exports still win over `.env` when the same key is set).
 
 | Variable | Effect |
 |----------|--------|
 | `FREIGHTPAY_SQLITE_PATH` | Path to the SQLite file. Default: `data/freightpay.db` under the project root (from `db/models.py`). `smoke_eval.py` overrides this to `data/smoke_eval.db`. |
-| `GROQ_API_KEY` | If set, `services/ai_reasoner.py` calls Groq’s OpenAI-compatible API for JSON enrichment. If unset, only deterministic `AiReasoningOutput` is used. |
+| `GROQ_API_KEY` | **Required** for evaluation: `services/ai_reasoner.py` always calls Groq for `AiReasoningOutput` (no template fallback). |
 | `GROQ_MODEL` | Groq model id (default in code: `llama-3.3-70b-versatile`). Alternatives: `llama-3.1-8b-instant`, etc. |
 | `GROQ_BASE_URL` | Optional; default `https://api.groq.com/openai/v1`. |
 | `FREIGHTPAY_LLM_MODEL` | Optional alias: if `GROQ_MODEL` is unset, this can supply the model id. |
@@ -220,13 +206,13 @@ Copy `.env.example` to `.env` and set values locally (Uvicorn/Streamlit do not l
 
 `POST /v1/evaluate` with a full `DuxBundle` body. Creates/updates storage as implemented in `db.models.persist_run` (without a prior `INGESTED`-only row).
 
-### C) From Streamlit (Invoice review)
+### C) From the web UI (Invoice review)
 
 1. Paste DUX JSON (sample is pre-filled in **Invoice review**).
 2. **Ingest only** — stores the bundle.
-3. **Evaluate ingested** — runs `run_evaluation_by_invoice_id` and shows rules + AI JSON.
+3. **Evaluate ingested** — runs `run_evaluation_by_invoice_id` and shows comparison + rules + AI (raw JSON optional under “Technical”).
 4. Use **Approve / Dispute / Request review** to write lifecycle + human audit when an `invoice_id` is in session.
-5. Open **Audit explorer** and enter the same `invoice_id` to see ordered steps.
+5. Open **Audit** and enter the same `invoice_id` to see ordered steps.
 
 ---
 
@@ -235,6 +221,7 @@ Copy `.env.example` to `.env` and set values locally (Uvicorn/Streamlit do not l
 | Method & path | Description |
 |---------------|-------------|
 | `GET /health` | Liveness. |
+| `GET /api/invoices` | Optional `?status=APPROVED|REVIEW|DISPUTE` — dashboard queue (engine + lifecycle summary). |
 | `POST /ingest` | Body: `DuxBundle` JSON. Returns `{ "invoice_id": <int> }`. |
 | `POST /evaluate/{invoice_id}` | Runs evaluation for stored invoice. |
 | `POST /v1/evaluate` | One-shot evaluation (full body). |
@@ -260,7 +247,7 @@ You can inspect the file with any SQLite client (DBeaver, `sqlite3` CLI, etc.).
 
 ## Project conventions
 
-- **Imports:** Run the app and tests with the **repository root** on `PYTHONPATH` (default when you `cd` to the repo and run `python` / `uvicorn` / `streamlit`). The root-level packages are `app`, `services`, and `db`.
+- **Imports:** Run the app and tests with the **repository root** on `PYTHONPATH` (default when you `cd` to the repo and run `python` / `uvicorn`). The root-level packages are `app`, `services`, and `db`.
 - **Source of truth for behavior:** `services/*.py` and `db/models.py`. Files under `app/services/rules.py` are **not** the active five-rule set; use `services/rules.py`.
 
 ---
@@ -273,4 +260,4 @@ See `LICENSE` in the repository (MIT, © 2026 mihikagaonkar as checked in).
 
 ## Summary
 
-**FreightPay Autopilot** is a **local-first demo** of a **financial control plane** for freight AP: deterministic rules first, optional AI for narrative only, full SQLite audit, FastAPI for automation, and Streamlit for human operators—explicitly **not** competing with DUX, which should remain the **perception** layer for documents.
+**FreightPay Autopilot** is a **local-first demo** of a **financial control plane** for freight AP: deterministic rules first, Groq-backed narrative for every run, full SQLite audit, FastAPI for automation, and a lightweight browser UI for human operators—explicitly **not** competing with DUX, which should remain the **perception** layer for documents.

@@ -2,6 +2,10 @@
 import os
 from pathlib import Path
 
+from app.env_bootstrap import load_dotenv_file
+
+load_dotenv_file()
+
 os.environ["FREIGHTPAY_SQLITE_PATH"] = str(Path(__file__).resolve().parent / "data" / "smoke_eval.db")
 
 from app.schemas.dux import DuxBundle

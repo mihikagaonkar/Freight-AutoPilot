@@ -1,12 +1,14 @@
 """
-Decision layer: deterministic rules first, optional AI second. Reproducible, auditable.
-Sub-15s: target for typical bundles (no network to LLM when key absent).
+Decision layer: deterministic rules first, LLM narrative second (always via Groq when configured).
 """
 
 from __future__ import annotations
 
+from app.env_bootstrap import load_dotenv_file
+
+load_dotenv_file()
+
 import json
-import os
 import time
 from typing import Any
 
@@ -18,21 +20,11 @@ from services.linking import EntityLink
 from services.rules import evaluate_rules
 
 
-def _invoke_ai(outcome, engine_decision: PaymentDecision) -> bool:
-    if engine_decision == PaymentDecision.DISPUTE:
-        return True
-    if outcome.rules_conflict:
-        return True
-    if outcome.missing_context:
-        return True
-    return False
-
-
 def run_evaluation(
     bundle: DuxBundle,
     existing_invoice_id: int | None = None,
 ) -> dict[str, Any]:
-    """Run engine + optional AI + persist. If `existing_invoice_id` is set, skips new invoice row."""
+    """Run engine + LLM reasoning + persist. If `existing_invoice_id` is set, skips new invoice row."""
     t0 = time.perf_counter()
     init_db()
     conn = get_connection()
@@ -59,13 +51,7 @@ def run_evaluation(
                 "has_shipment": bundle.shipment is not None,
             }
         )
-        need_ai = _invoke_ai(outcome, engine_decision)
-        try:
-            ai = ai_reasoner.run_ai_enrichment(
-                engine_decision, audit_steps, context, must_invoke=need_ai
-            )
-        except Exception:  # noqa: BLE001
-            ai = ai_reasoner.build_deterministic_ai(engine_decision, audit_steps)
+        ai = ai_reasoner.run_ai_enrichment(engine_decision, audit_steps, context)
         if ai.decision != engine_decision.value:
             ai = ai.model_copy(update={"decision": engine_decision.value})
         expl = ai.explanation
@@ -98,7 +84,7 @@ def run_evaluation(
         "ai_reasoning": ai.model_dump(),
         "risk_score": rs,
         "persistence": ids,
-        "llm_enrichment_invoked": need_ai and bool(os.getenv("GROQ_API_KEY")),
+        "llm_enrichment_invoked": True,
         "elapsed_ms": round(elapsed_ms, 2),
     }
 

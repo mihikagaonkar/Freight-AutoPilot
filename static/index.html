@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FreightPay Autopilot</title>
+    <link rel="stylesheet" href="/static/css/style.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="brand">FreightPay <span>Autopilot</span></div>
+      <nav class="site-nav" aria-label="Main">
+        <button type="button" class="nav-btn is-active" data-view="home">Home</button>
+        <button type="button" class="nav-btn" data-view="dashboard">Dashboard</button>
+        <button type="button" class="nav-btn" data-view="review">Invoice review</button>
+        <button type="button" class="nav-btn" data-view="audit">Audit</button>
+      </nav>
+    </header>
+
+    <div class="shell">
+      <section id="view-home" class="view is-visible">
+        <h1>Decision layer for freight AP</h1>
+        <p class="lead">
+          Structured JSON in (from Loop DUX or any pipeline) → approve, review, or dispute — with a full audit trail.
+          No document OCR here; that stays upstream.
+        </p>
+        <div class="panel">
+          <h2>Get started</h2>
+          <p class="empty" style="margin: 0">
+            Open <strong>Invoice review</strong> to paste a DUX bundle, ingest, and evaluate. Use <strong>Dashboard</strong> for the queue
+            and <strong>Audit</strong> for step-by-step lineage.
+          </p>
+        </div>
+      </section>
+
+      <section id="view-dashboard" class="view">
+        <h1>Dashboard</h1>
+        <p class="lead">Latest engine decisions per invoice.</p>
+        <div class="row">
+          <div>
+            <label for="dash-filter">Status</label>
+            <select id="dash-filter">
+              <option value="">All</option>
+              <option value="APPROVED">Approved (engine)</option>
+              <option value="REVIEW">Review required</option>
+              <option value="DISPUTE">Dispute</option>
+            </select>
+          </div>
+          <div>
+            <button type="button" class="btn btn-primary" id="dash-refresh">Refresh</button>
+          </div>
+        </div>
+        <div id="dash-msg"></div>
+        <div class="panel">
+          <h2>Queue</h2>
+          <div id="dash-table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="view-review" class="view">
+        <h1>Invoice review</h1>
+        <p class="lead">Ingest DUX JSON, evaluate, and read side-by-side comparison — no raw JSON unless you expand “Technical”.</p>
+
+        <div class="panel">
+          <h2>DUX bundle</h2>
+          <label for="dux-json">JSON payload</label>
+          <textarea id="dux-json" spellcheck="false"></textarea>
+          <div class="row" style="margin-top: 1rem">
+            <button type="button" class="btn btn-ghost" id="btn-ingest">Ingest only</button>
+            <button type="button" class="btn btn-primary" id="btn-eval-ingested">Evaluate ingested</button>
+            <button type="button" class="btn btn-primary" id="btn-one-shot">One-shot evaluate</button>
+          </div>
+          <p class="empty" id="ingest-hint" style="margin-top: 0.75rem"></p>
+        </div>
+
+        <div id="review-msg"></div>
+        <div id="result-root"></div>
+
+        <div class="panel" id="human-actions" hidden>
+          <h2>Human actions</h2>
+          <p class="lead" style="margin-bottom: 0.75rem">Record disposition (does not re-run the engine).</p>
+          <div class="row">
+            <button type="button" class="btn btn-primary" id="btn-approve">Approve</button>
+            <button type="button" class="btn btn-ghost" id="btn-dispute">Dispute</button>
+            <button type="button" class="btn btn-ghost" id="btn-review">Request review</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-audit" class="view">
+        <h1>Audit explorer</h1>
+        <p class="lead">Readable steps: rules, AI, system, human.</p>
+        <div class="row">
+          <div>
+            <label for="audit-id">Invoice ID</label>
+            <input type="number" id="audit-id" min="1" value="1" />
+          </div>
+          <div>
+            <button type="button" class="btn btn-primary" id="btn-load-audit">Load trail</button>
+          </div>
+        </div>
+        <div id="audit-msg"></div>
+        <div id="audit-root"></div>
+      </section>
+    </div>
+
+    <script src="/static/js/app.js"></script>
+  </body>
+</html>

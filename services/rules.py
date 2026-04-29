@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from decimal import Decimal
+import os
 import sqlite3
 
 from app.core.decisions import PaymentDecision
@@ -52,6 +53,33 @@ def _base_freight(inv) -> Decimal:
     return sum((li.amount for li in inv.line_items), start=Decimal("0"))
 
 
+def _review_discrepancy_usd(contract) -> Decimal:
+    """
+    Monetary gap at or below which a rate/accessorial breach is severity ``warn``
+    (REVIEW_REQUIRED) instead of ``block`` (DISPUTE).
+
+    Uses ``contract.tolerance_thresholds.rate_abs`` when set and positive; otherwise
+    ``FREIGHTPAY_REVIEW_MAX_DISCREPANCY_USD`` (default 50).
+    """
+    raw = os.getenv("FREIGHTPAY_REVIEW_MAX_DISCREPANCY_USD", "50")
+    try:
+        env_cap = Decimal(str(raw))
+    except Exception:  # noqa: BLE001
+        env_cap = Decimal("50")
+    if env_cap < 0:
+        env_cap = Decimal("0")
+    if contract is None:
+        return env_cap if env_cap > 0 else Decimal("50")
+    th = contract.tolerance_thresholds
+    try:
+        ra = Decimal(str(th.get("rate_abs", "0") or "0"))
+    except Exception:  # noqa: BLE001
+        ra = Decimal("0")
+    if ra > 0:
+        return max(ra, Decimal("0.01"))
+    return env_cap if env_cap > 0 else Decimal("50")
+
+
 def _tolerance_cap(contract) -> tuple[Decimal, str]:
     th = contract.tolerance_thresholds
     try:
@@ -86,9 +114,13 @@ def _rate_block(
     cr = co.contracted_rate
     cap, capd = _tolerance_cap(co)
     adiff = abs(base - cr)
+    small = _review_discrepancy_usd(co)
     if adiff <= cap:
         sev: str = "info"
     elif cap > 0 and adiff <= cap * Decimal(2):
+        sev = "warn"
+    elif cap <= 0 and adiff > 0 and adiff <= small:
+        # No (or zero) tolerance band: still route tiny gaps to review, not dispute.
         sev = "warn"
     else:
         sev = "block"
@@ -97,7 +129,10 @@ def _rate_block(
         ar = bundle.shipment.agreed_rate
         dr = abs(base - ar)
         if dr > cap:
-            sev2 = "block" if dr > cap * 2 else "warn"
+            if dr <= small:
+                sev2 = "warn"
+            else:
+                sev2 = "block" if dr > cap * Decimal(2) else "warn"
             if sev2 == "block":
                 sev = "block"
             elif sev2 == "warn" and sev == "info":
@@ -194,19 +229,28 @@ def evaluate_rules(
         )
     elif a_rules:
         by_code = {r.code: r for r in a_rules}
-        bad: list[str] = []
+        issues: list[tuple[str, str]] = []
+        small_usd = _review_discrepancy_usd(bundle.contract)
         for acc in inv.accessorial_charges:
             aru = by_code.get(acc.code)
             if aru is None or not aru.allowed:
-                bad.append(f"{acc.code} not in contract or not allowed")
+                issues.append((f"{acc.code} not in contract or not allowed", "block"))
             elif aru.max_amount is not None and acc.amount > aru.max_amount:
-                bad.append(f"{acc.code} {acc.amount} over max {aru.max_amount}")
-        if bad:
-            results.append(
-                RuleResult(
-                    R4, False, "; ".join(bad), "block"
-                )
-            )
+                over = acc.amount - aru.max_amount
+                if over <= small_usd:
+                    issues.append(
+                        (
+                            f"{acc.code} {acc.amount} over max {aru.max_amount} "
+                            f"(excess {over}; within review threshold {small_usd})",
+                            "warn",
+                        )
+                    )
+                else:
+                    issues.append((f"{acc.code} {acc.amount} over max {aru.max_amount}", "block"))
+        if issues:
+            msgs = [m for m, _ in issues]
+            worst = "block" if any(s == "block" for _, s in issues) else "warn"
+            results.append(RuleResult(R4, False, "; ".join(msgs), worst))
         else:
             results.append(
                 RuleResult(
